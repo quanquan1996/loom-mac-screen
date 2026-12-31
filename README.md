@@ -29,15 +29,15 @@ taken from a real Mac through a phone-sized browser, showing only the system's o
 
 - ScreenCaptureKit → VideoToolbox H.264 (real time, low-latency rate control,
   no B-frames, keyframes on request). An idle screen sends nothing.
-- The viewer says what its line is (`line` in its settings), and each has
-  fixed steps, gone down one at a time when the viewer falls behind twice
-  within half a minute (once is a stall, as when the line moves from a
-  relay to a direct path), and never back up: on the Mac's own network (`lan`) its own pixels at
-  12 Mbit/s and 60 frames a second, then 30 frames at 6, 3 and 1.5;
-  across the internet or through a TURN relay (`wan`) its own pixels at
-  3 Mbit/s, then a pixel a point at 1.5; round by Loom, or a viewer that
-  doesn't say (`narrow`), a pixel a point at 1.5 Mbit/s. All but the first
-  step run at 30 frames a second.
+- The viewer says what its line is (`line` in its settings) and acknowledges
+  every frame, which tells how much is queued on the way. While it is, frames
+  are dropped before the encoder, so the picture stays sharp and only its rate
+  falls. The bit rate goes down a step (20, 12, 6, 3, 1.5 Mbit/s) when that
+  leaves too few frames, and up again after a while without a drop. The Mac's
+  own network (`lan`) begins at 12, across the internet or a TURN relay
+  (`wan`) at 3; round by Loom, or a viewer that doesn't say (`narrow`), stays
+  at 1.5. The two highest steps run at 60 frames a second, the rest at 30.
+- A screen that has just stopped changing is sent once more, sharper.
 - Input as CGEvents, keys by position (`KeyboardEvent.code`), so the Mac's own
   input source makes the text.
 - With the lid shut and no monitor, the Mac has no display to show: a
