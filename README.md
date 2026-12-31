@@ -6,6 +6,27 @@ Connect. Loom reaches the port through loom-node — directly over WebRTC when
 the networks allow, relayed by Loom otherwise — and knows nothing about video;
 the page decodes it with WebCodecs.
 
+> This is a fork of [EthanLLL/loom-mac-screen](https://github.com/EthanLLL/loom-mac-screen),
+> whose author wrote the program this builds on. The branch `phone-desktop` adds
+> the Mac as a phone, displays to pick from, the clipboard both ways and pacing
+> by the viewer. Upstream has no license file, so none is claimed here: its
+> code remains its author's.
+
+## The Mac as a phone
+
+| Home | An app | Text | Switcher |
+|---|---|---|---|
+| ![Home screen](docs/media/home.png) | ![Calculator](docs/media/calculator.png) | ![TextEdit](docs/media/textedit.png) | ![App switcher](docs/media/switcher.png) |
+
+With `--phone`, one app's window at a time goes to a virtual display shaped like
+a phone, and the page draws the home screen and the switcher around it. The
+Mac's own desktop stays as it is; a window goes back to where it was when the
+phone leaves. The messages are at the top of `Sources/loom-mac-screen/Desk.swift`,
+the page in [quanquan1996/loom](https://github.com/quanquan1996/loom). Pictures
+taken from a real Mac through a phone-sized browser, showing only the system's own apps.
+
+## How it works
+
 - ScreenCaptureKit → VideoToolbox H.264 (real time, low-latency rate control,
   no B-frames, keyframes on request). An idle screen sends nothing.
 - The viewer says what its line is (`line` in its settings), and each has
@@ -41,7 +62,8 @@ On the Mac, with Xcode and an Apple Development identity in the keychain:
 It builds (`./build.sh`), wraps the binary as `LoomMacScreen.app` signed with
 that identity, puts it in `~/Applications`, and loads the LaunchAgent
 `cloud.loom.mac-screen`. The stable signature is what lets macOS keep its
-grants across rebuilds. Grant it once in System Settings → Privacy & Security:
+grants across rebuilds. A second LaunchAgent, `cloud.loom.mac-phone` (port 5961),
+is the phone's desktop. Grant it once in System Settings → Privacy & Security:
 Screen & System Audio Recording, and Accessibility.
 
 Another Mac (Apple silicon, macOS 14 or later) needs no Xcode: copy it
@@ -55,4 +77,4 @@ The app is signed for development, not notarized, so copy it in a way that
 leaves no quarantine mark (loom-node, scp); a downloaded copy is stopped by
 Gatekeeper.
 
-Logs: `~/Library/Logs/loom-mac-screen.log`.
+Logs: `~/Library/Logs/loom-mac-screen.log` and `loom-mac-phone.log`.

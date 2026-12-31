@@ -40,12 +40,28 @@ final class Encoder {
         if let session { VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: b as CFNumber) }
     }
 
-    func encode(_ pixels: CVPixelBuffer, pts: CMTime) {
+    /// The last frame's time: a frame coded again is stamped now, which may be
+    /// after the time the display gives the next one.
+    private var lastPts = CMTime.negativeInfinity
+
+    /// The QP ceiling now set, if any.
+    private var ceiling: Int?
+
+    /// A frame; with `finest`, its QP held at or under it (one frame, the
+    /// still screen sharpened), the ceiling lifted again for the next.
+    func encode(_ pixels: CVPixelBuffer, pts: CMTime, finest: Int? = nil) {
         let w = CVPixelBufferGetWidth(pixels), h = CVPixelBufferGetHeight(pixels)
         if session == nil || w != width || h != height {
             guard make(width: w, height: h) else { return }
         }
         guard let session else { return }
+        let pts = pts > lastPts ? pts : lastPts + CMTime(value: 1, timescale: 1000)
+        lastPts = pts
+        if finest != ceiling {
+            ceiling = finest
+            let status = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxAllowedFrameQP, value: (finest ?? 51) as CFNumber)
+            if status != noErr { log("cannot cap the QP at \(finest ?? 51): \(status)") }
+        }
 
         var props: CFDictionary?
         if forceKey {
@@ -105,6 +121,7 @@ final class Encoder {
         VTCompressionSessionPrepareToEncodeFrames(made)
 
         session = made
+        ceiling = nil
         width = w
         height = h
         forceKey = true

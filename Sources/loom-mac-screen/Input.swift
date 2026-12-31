@@ -1,4 +1,5 @@
 import ApplicationServices
+import Carbon
 import Foundation
 
 /// The viewer's mouse and keys, posted as if from this Mac's own. Needs
@@ -8,6 +9,8 @@ import Foundation
 ///   {"t":"down"|"up", "x", "y", "b":0}     b: 0 left, 1 middle, 2 right (as the DOM's)
 ///   {"t":"wheel", "dx":0, "dy":-40}        pixels, the DOM's sign
 ///   {"t":"key", "code":"KeyA", "down":true} the DOM's KeyboardEvent.code
+///   {"t":"text", "s":"你好"}                 text as it is, for a viewer with no
+///                                           keys of its own (a phone's keyboard)
 ///   {"t":"release"}                         let go of every key and button held
 ///
 /// The keys are positions, not characters: the Mac's own input source turns
@@ -19,6 +22,8 @@ final class Input {
     private var buttons: Set<Int> = []
     private var lastDown = (time: 0.0, point: CGPoint.zero, button: -1, clicks: 0)
     private let display: () -> CGDirectDisplayID
+    /// Keys and text to this app only, wherever the focus is; nil, as from the Mac's own keyboard.
+    var target: pid_t?
 
     init(display: @escaping () -> CGDirectDisplayID) {
         self.display = display
@@ -43,6 +48,8 @@ final class Input {
         case "key":
             guard let code = m["code"] as? String, let key = Input.keys[code] else { return }
             self.key(key, down: m["down"] as? Bool ?? true)
+        case "text":
+            if let s = m["s"] as? String { type(s) }
         case "release":
             releaseAll()
         default:
@@ -54,6 +61,26 @@ final class Input {
         for k in held { key(k, down: false) }
         let at = CGEvent(source: nil)?.location ?? .zero
         for b in buttons { button(b, down: false, at: at) }
+    }
+
+    /// Text posted as characters rather than keys, a few at a time (an
+    /// event carries twenty UTF-16 units at most), with no modifiers.
+    private func type(_ s: String) {
+        let units = Array(s.utf16)
+        var at = 0
+        while at < units.count {
+            var n = min(20, units.count - at)
+            // Not between the halves of a surrogate pair.
+            if at + n < units.count, UTF16.isLeadSurrogate(units[at + n - 1]) { n -= 1 }
+            let chunk = Array(units[at..<at + n])
+            for down in [true, false] {
+                guard let e = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) else { continue }
+                e.flags = []
+                e.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
+                send(e)
+            }
+            at += n
+        }
     }
 
     private func point(_ m: [String: Any]) -> CGPoint? {
@@ -101,7 +128,61 @@ final class Input {
         e.post(tap: .cghidEventTap)
     }
 
+    // Caps Lock and Globe (Fn) switch input sources in the Mac's keyboard
+    // driver, which posted events never reach; a tap of either is done here
+    // with TIS instead. Caps Lock held longer is still Caps Lock.
+    private var tap: (code: CGKeyCode, time: Double)?
+
     private func key(_ code: CGKeyCode, down: Bool) {
+        if code == 0x39 {
+            if down { tap = (code, Date().timeIntervalSince1970); return }
+            let tapped = tap?.code == code && Date().timeIntervalSince1970 - tap!.time < 0.5
+            tap = nil
+            if tapped { Input.switchInputSource() } else { post(code, down: true); post(code, down: false) }
+            return
+        }
+        if code == 0x3F {
+            if down { tap = (code, Date().timeIntervalSince1970) }
+            else if tap?.code == code { tap = nil; DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { Input.switchInputSource() } }
+        } else if down {
+            tap = nil
+        }
+        post(code, down: down)
+    }
+
+    /// From a Latin layout to the input method last used, and back: what a
+    /// tap of Caps Lock does at the Mac's own keyboard.
+    private static var lastMethod: TISInputSource?
+    static func switchInputSource() {
+        DispatchQueue.main.async {
+            let cur = TISCopyCurrentKeyboardInputSource().takeRetainedValue()
+            if !isLatin(cur) {
+                lastMethod = cur
+                if let abc = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue() { TISSelectInputSource(abc) }
+                return
+            }
+            if let m = lastMethod, isSelectable(m) { TISSelectInputSource(m); return }
+            let filter = [kTISPropertyInputSourceCategory: kTISCategoryKeyboardInputSource,
+                          kTISPropertyInputSourceIsSelectCapable: true] as CFDictionary
+            let all = (TISCreateInputSourceList(filter, false)?.takeRetainedValue() as? [TISInputSource]) ?? []
+            if let m = all.first(where: { !isLatin($0) }) { TISSelectInputSource(m) }
+        }
+    }
+
+    private static func property(_ s: TISInputSource, _ key: CFString) -> AnyObject? {
+        guard let p = TISGetInputSourceProperty(s, key) else { return nil }
+        return Unmanaged<AnyObject>.fromOpaque(p).takeUnretainedValue()
+    }
+
+    private static func isLatin(_ s: TISInputSource) -> Bool {
+        (property(s, kTISPropertyInputSourceType) as? String) == (kTISTypeKeyboardLayout as String)
+    }
+
+    private static func isSelectable(_ s: TISInputSource) -> Bool {
+        (property(s, kTISPropertyInputSourceIsEnabled) as? Bool ?? false) && (property(s, kTISPropertyInputSourceIsSelectCapable) as? Bool ?? false)
+    }
+
+    private func post(_ code: CGKeyCode, down: Bool) {
         guard let e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else { return }
         if down { held.insert(code) } else { held.remove(code) }
         if let flag = Input.modifiers[code] {
@@ -109,7 +190,11 @@ final class Input {
             e.type = .flagsChanged
         }
         e.flags = flags
-        e.post(tap: .cghidEventTap)
+        send(e)
+    }
+
+    private func send(_ e: CGEvent) {
+        if let target { e.postToPid(target) } else { e.post(tap: .cghidEventTap) }
     }
 
     private static let modifiers: [CGKeyCode: CGEventFlags] = [
